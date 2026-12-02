@@ -102,6 +102,18 @@ object PolicyStore {
             )
             saveState(context, p.packageName, reset)
         }
+
+        // Recalcule immédiatement un blocage journalier lorsque sa limite change.
+        if (previous != null &&
+            (previous.dailyMinutes != p.dailyMinutes || previous.dailyEnabled != p.dailyEnabled)
+        ) {
+            val current = state(context, p.packageName)
+            if (current.reason == "Limite journalière" &&
+                (!p.dailyEnabled || current.usedMs < p.dailyMinutes * 60_000L)
+            ) {
+                saveState(context, p.packageName, current.copy(reason = "", cooldownUntilWall = 0L))
+            }
+        }
     }
 
     fun removePolicy(context: Context, packageName: String) {
