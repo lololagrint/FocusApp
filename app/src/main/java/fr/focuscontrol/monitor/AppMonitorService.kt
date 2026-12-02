@@ -2,6 +2,9 @@ package fr.focuscontrol.monitor
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -10,6 +13,7 @@ import android.app.NotificationManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import android.view.accessibility.AccessibilityEvent
 import fr.focuscontrol.BlockActivity
 import fr.focuscontrol.PolicyStore
@@ -24,6 +28,18 @@ class AppMonitorService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var thresholdTask: Runnable? = null
     private var reminderTask: Runnable? = null
+    private var screenReceiverRegistered = false
+
+    // Met fin au suivi dès que l'écran s'éteint : le temps téléphone verrouillé ne doit pas compter.
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> pauseTrackingForScreenOff()
+                Intent.ACTION_SCREEN_ON -> Unit // Le suivi reprendra au prochain événement de l'application au premier plan.
+            }
+        }
+    }
+
     // Nouvel identifiant pour appliquer le niveau élevé même si l’ancien canal existe déjà.
     private val channelId = "focus_reminders_popup"
 
@@ -37,6 +53,8 @@ class AppMonitorService : AccessibilityService() {
 
     // Réagit aux changements d'application au premier plan : comptabilise l'ancienne, puis surveille la nouvelle.
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        if (!powerManager.isInteractive) return
         val pkg = event?.packageName?.toString() ?: return
         if (pkg == packageName || pkg == "com.android.systemui") return
 
@@ -225,6 +243,20 @@ class AppMonitorService : AccessibilityService() {
         }
     }
 
+    // Arrête le compteur au verrouillage et sauvegarde uniquement le temps réellement écran allumé.
+    private fun pauseTrackingForScreenOff() {
+        val pkg = foregroundPackage
+        val startedAt = foregroundSince
+        cancelScheduledTasks()
+        if (pkg != null && startedAt > 0L) {
+            account(pkg, SystemClock.elapsedRealtime() - startedAt)
+        }
+        foregroundPackage = null
+        foregroundSince = 0L
+        activePackage = null
+        activeSinceElapsed = 0L
+    }
+
     // Nettoie le suivi et sauvegarde le temps écoulé si Android interrompt le service.
     override fun onInterrupt() {
         foregroundPackage?.let { pkg ->
@@ -239,11 +271,25 @@ class AppMonitorService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        if (!screenReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            ContextCompat.registerReceiver(
+                this, screenStateReceiver, filter, ContextCompat.RECEIVER_EXPORTED
+            )
+            screenReceiverRegistered = true
+        }
     }
 
     // Libère les rappels en attente lorsque le service est détruit.
     override fun onDestroy() {
         cancelScheduledTasks()
+        if (screenReceiverRegistered) {
+            runCatching { unregisterReceiver(screenStateReceiver) }
+            screenReceiverRegistered = false
+        }
         activePackage = null
         activeSinceElapsed = 0L
         super.onDestroy()
