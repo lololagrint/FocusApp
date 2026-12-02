@@ -202,7 +202,8 @@ class AppMonitorService : AccessibilityService() {
         if (policy.dailyEnabled && state.usedMs >= policy.dailyMinutes * 60_000L) {
             state = state.copy(reason = "Limite journalière", cooldownUntilWall = 0)
             PolicyStore.saveState(this, pkg, state)
-        } else if (!policy.dailyEnabled && state.reason == "Limite journalière") {
+        } else if (state.reason == "Limite journalière") {
+            // Le temps consommé est sous la limite actuelle (ou la limite est désactivée) : l'ancien blocage n'est plus valable.
             state = state.copy(reason = "", cooldownUntilWall = 0)
             PolicyStore.saveState(this, pkg, state)
         }
